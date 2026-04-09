@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Space Invaders: Mia Edition</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0b0b1a; /* Dark retro blue background */
+            --border-color: #334466;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Press Start 2P', cursive;
+        }
+
+        #game-wrapper {
+            position: relative;
+            background-color: var(--bg-color);
+            border: 4px solid var(--border-color);
+            border-radius: 8px;
+            box-shadow: 0 0 30px rgba(0, 255, 204, 0.3), inset 0 0 50px rgba(0, 0, 0, 0.8);
+            padding: 5px;
+        }
+
+        /* Retro CRT Scanlines Effect */
+        #game-wrapper::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            background: linear-gradient(
+                to bottom,
+                rgba(255, 255, 255, 0),
+                rgba(255, 255, 255, 0) 50%,
+                rgba(0, 0, 0, 0.2) 50%,
+                rgba(0, 0, 0, 0.2)
+            );
+            background-size: 100% 4px; /* Adjusting the scanline density */
+            z-index: 10;
+        }
+
+        /* Edge vignette for CRT screen feel */
+        #game-wrapper::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            box-shadow: inset 0 0 100px rgba(0, 0, 0, 0.9);
+            z-index: 11;
+        }
+
+        canvas {
+            display: block;
+            border-radius: 4px;
+            max-width: 100vw;
+            max-height: 100vh;
+            image-rendering: pixelated; /* Crisp rendering for retro style */
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Target image for enemies sprite -->
+    <img id="alienSprite" src="mia.jpg" class="hidden" alt="Mia Sprite">
+
+    <div id="game-wrapper">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const alienSprite = document.getElementById('alienSprite');
+
+        const COLORS = {
+            PLAYER: '#00ffcc', // Cyan-ish neon
+            PLAYER_BULLET: '#ffff00', // Yellow
+            ENEMY_BULLET: '#ff0055', // Pinkish red
+            SHIELD: '#00ff00', // Bright green
+            PARTICLE_PLAYER: '#00ffcc',
+            PARTICLE_ENEMY: '#ff0055',
+            TEXT_MAIN: '#ffffff',
+            TEXT_ALT: '#00ffcc',
+            BG: '#0b0b1a'
+        };
+
+        const GAME_STATES = {
+            START: 0,
+            PLAYING: 1,
+            GAMEOVER: 2
+        };
+
+        let currentState = GAME_STATES.START;
+        let score = 0;
+        let highScore = localStorage.getItem('mia_invaders_highscore') || 0;
+        let lives = 3;
+
+        // Input state
+        const keys = {
+            ArrowLeft: false,
+            ArrowRight: false,
+            a: false,
+            d: false,
+            Space: false
+        };
+
+        window.addEventListener('keydown', (e) => {
+            // Prevent default scrolling for game controls
+            if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+                e.preventDefault();
+            }
+
+            if (e.code === 'Space') keys.Space = true;
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.ArrowLeft = true;
+            if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.ArrowRight = true;
+            
+            // Handle state transitions
+            if (e.code === 'Space' && currentState === GAME_STATES.START) {
+                initGame();
+                currentState = GAME_STATES.PLAYING;
+            } else if (e.code === 'Space' && currentState === GAME_STATES.GAMEOVER) {
+                initGame();
+                currentState = GAME_STATES.PLAYING;
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') keys.Space = false;
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.ArrowLeft = false;
+            if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.ArrowRight = false;
+        });
+
+        class Player {
+            constructor() {
+                this.width = 46;
+                this.height = 24;
+                this.x = canvas.width / 2 - this.width / 2;
+                this.y = canvas.height - 50;
+                this.speed = 4.5;
+                this.color = COLORS.PLAYER;
+                this.cooldown = 0;
+                this.maxCooldown = 25;
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = this.color;
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+                
+                // Draw classic tank shape
+                // Base
+                ctx.fillRect(this.x, this.y + 12, this.width, 12);
+                // Middle block
+                ctx.fillRect(this.x + 8, this.y + 6, this.width - 16, 6);
+                // Cannon
+                ctx.fillRect(this.x + this.width / 2 - 2, this.y, 4, 6);
+                
+                ctx.shadowBlur = 0; // Reset
+            }
+
+            update() {
+                if (keys.ArrowLeft) this.x -= this.speed;
+                if (keys.ArrowRight) this.x += this.speed;
+
+                // Clamp to screen bounds
+                if (this.x < 10) this.x = 10;
+                if (this.x + this.width > canvas.width - 10) this.x = canvas.width - 10 - this.width;
+
+                if (this.cooldown > 0) this.cooldown--;
+
+                if (keys.Space && this.cooldown === 0) {
+                    bullets.push(new Bullet(this.x + this.width / 2 - 2, this.y - 10, -8, 'player'));
+                    this.cooldown = this.maxCooldown;
+                }
+            }
+        }
+
+        class Bullet {
+            constructor(x, y, speedY, owner) {
+                this.x = x;
+                this.y = y;
+                this.width = 4;
+                this.height = 14;
+                this.speedY = speedY;
+                this.owner = owner;
+                this.color = owner === 'player' ? COLORS.PLAYER_BULLET : COLORS.ENEMY_BULLET;
+                this.active = true;
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = this.color;
+                ctx.shadowBlur = 8;
+                ctx.shadowColor = this.color;
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+                ctx.shadowBlur = 0;
+            }
+
+            update() {
+                this.y += this.speedY;
+                if (this.y < -20 || this.y > canvas.height + 20) {
+                    this.active = false;
+                }
+            }
+        }
+
+        class Alien {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 36;
+                this.height = 36;
+                this.active = true;
+            }
+
+            draw(ctx) {
+                // If the sprite is loaded and has a valid dimension, use it
+                if (alienSprite.complete && alienSprite.naturalHeight !== 0) {
+                    // We can add a slight brightness effect if we wanted or draw image
+                    ctx.drawImage(alienSprite, this.x, this.y, this.width, this.height);
+                } else {
+                    // Fallback square if img not found
+                    ctx.fillStyle = COLORS.ENEMY_BULLET;
+                    ctx.fillRect(this.x, this.y, this.width, this.height);
+                }
+            }
+        }
+
+        class AlienSwarm {
+            constructor() {
+                this.aliens = [];
+                this.rows = 5;
+                this.cols = 11;
+                this.direction = 1; // 1 = right, -1 = left
+                this.speedX = 1.2;
+                this.speedY = 25; // Drop amount when hitting edge
+                
+                this.startX = 60;
+                this.startY = 70;
+                this.paddingX = 50;
+                this.paddingY = 45;
+
+                this.populate();
+            }
+
+            populate() {
+                this.aliens = [];
+                for (let r = 0; r < this.rows; r++) {
+                    for (let c = 0; c < this.cols; c++) {
+                        this.aliens.push(new Alien(this.startX + c * this.paddingX, this.startY + r * this.paddingY));
+                    }
+                }
+            }
+
+            draw(ctx) {
+                this.aliens.forEach(a => {
+                    if (a.active) a.draw(ctx);
+                });
+            }
+
+            update() {
+                let hitEdge = false;
+                let lowestY = 0;
+
+                // Check bounds for the swarm
+                this.aliens.forEach(a => {
+                    if (a.active) {
+                        if (a.x + a.width >= canvas.width - 20 || a.x <= 20) {
+                            hitEdge = true;
+                        }
+                        if (a.y > lowestY) lowestY = a.y;
+                    }
+                });
+
+                // If hit edge, drop down and change direction
+                if (hitEdge) {
+                    this.direction *= -1;
+                    this.speedX += 0.2; // Increase speed
+                    this.aliens.forEach(a => {
+                        a.y += this.speedY;
+                    });
+                }
+
+                // Move horizontally
+                this.aliens.forEach(a => {
+                    if (a.active) {
+                        a.x += this.speedX * this.direction;
+                        // clamp to safety
+                        if(a.x < 10 && this.direction === -1) a.x = 10;
+                        if(a.x + a.width > canvas.width - 10 && this.direction === 1) a.x = canvas.width - 10 - a.width;
+                    }
+                });
+
+                // Get active aliens
+                const activeAliens = this.aliens.filter(a => a.active);
+                
+                // Random shooting logic
+                if (activeAliens.length > 0) {
+                    // Fire probability scales with fewer aliens remaining
+                    let fireChance = 0.015 + (1 - activeAliens.length/(this.rows*this.cols)) * 0.035;
+                    
+                    if (Math.random() < fireChance) {
+                        // find a valid shooter (lowest alien in a column usually, but random is okay for this scope)
+                        const shooter = activeAliens[Math.floor(Math.random() * activeAliens.length)];
+                        bullets.push(new Bullet(shooter.x + shooter.width / 2 - 2, shooter.y + shooter.height, 5, 'enemy'));
+                    }
+                }
+
+                // Loss condition: aliens reach player level
+                if (lowestY + 36 >= player.y) {
+                    lives = 0;
+                    currentState = GAME_STATES.GAMEOVER;
+                }
+
+                // Level clear condition
+                if (activeAliens.length === 0) {
+                    // new level logic
+                    this.speedX += 0.5; // permanently increase base speed slightly for next wave
+                    this.direction = 1;
+                    this.populate();
+                }
+            }
+        }
+
+        class Shield {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.blocks = [];
+                this.blockSize = 5; 
+                
+                // Pixel shape abstraction for shield
+                const shape = [
+                    '  xxxxxxx  ',
+                    ' xxxxxxxxx ',
+                    'xxxxxxxxxxx',
+                    'xxxxxxxxxxx',
+                    'xxxxxxxxxxx',
+                    'xxx     xxx',
+                    'xxx     xxx',
+                    'xxx     xxx'
+                ];
+
+                for (let r = 0; r < shape.length; r++) {
+                    for (let c = 0; c < shape[r].length; c++) {
+                        if (shape[r][c] === 'x') {
+                            this.blocks.push({
+                                x: this.x + c * this.blockSize,
+                                y: this.y + r * this.blockSize,
+                                width: this.blockSize,
+                                height: this.blockSize,
+                                active: true
+                            });
+                        }
+                    }
+                }
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = COLORS.SHIELD;
+                this.blocks.forEach(b => {
+                    if (b.active) {
+                        ctx.fillRect(b.x, b.y, b.width, b.height);
+                    }
+                });
+            }
+        }
+
+        class Particle {
+            constructor(x, y, color, size, speed) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.size = Math.random() * size + 2;
+                const angle = Math.random() * Math.PI * 2;
+                const velocity = Math.random() * speed;
+                this.vx = Math.cos(angle) * velocity;
+                this.vy = Math.sin(angle) * velocity;
+                this.life = 1.0;
+                this.decay = Math.random() * 0.03 + 0.02;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+            }
+            draw(ctx) {
+                ctx.globalAlpha = Math.max(0, this.life);
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y, this.size, this.size);
+                ctx.globalAlpha = 1.0;
+            }
+        }
+
+        let player;
+        let swarm;
+        let shields;
+        let bullets;
+        let particles;
+
+        function initGame() {
+            player = new Player();
+            swarm = new AlienSwarm();
+            bullets = [];
+            particles = [];
+            shields = [];
+            
+            // Create 4 destructible shields evenly spaced
+            const numShields = 4;
+            const shieldWidth = 11 * 5; // 11 char width * 5 px = 55px
+            const spacing = (canvas.width - (numShields * shieldWidth)) / (numShields + 1);
+
+            for (let i = 0; i < numShields; i++) {
+                shields.push(new Shield(spacing + i * (shieldWidth + spacing), canvas.height - 140));
+            }
+            
+            score = 0;
+            lives = 3;
+        }
+
+        // Simple AABB collision detection
+        function rectIntersect(r1, r2) {
+            return !(r2.x > r1.x + r1.width || 
+                     r2.x + r2.width < r1.x || 
+                     r2.y > r1.y + r1.height ||
+                     r2.y + r2.height < r1.y);
+        }
+
+        function createExplosion(x, y, color, count = 15, size = 4, speed = 5) {
+            for (let i = 0; i < count; i++) {
+                particles.push(new Particle(x, y, color, size, speed));
+            }
+        }
+
+        function checkCollisions() {
+            bullets.forEach(b => {
+                if (!b.active) return;
+
+                // Player Bullets Collisions
+                if (b.owner === 'player') {
+                    swarm.aliens.forEach(a => {
+                        if (a.active && rectIntersect(b, a)) {
+                            b.active = false;
+                            a.active = false;
+                            score += 10;
+                            // Visual explosion effect using provided alien color / standard particle color
+                            createExplosion(a.x + a.width/2, a.y + a.height/2, COLORS.PARTICLE_ENEMY, 20, 4, 6);
+                        }
+                    });
+                }
+
+                // Enemy Bullets Collisions
+                if (b.owner === 'enemy') {
+                    if (rectIntersect(b, player)) {
+                        b.active = false;
+                        lives--;
+                        createExplosion(player.x + player.width/2, player.y + player.height/2, COLORS.PARTICLE_PLAYER, 30, 5, 8);
+                        
+                        if (lives <= 0) {
+                            currentState = GAME_STATES.GAMEOVER;
+                        } else {
+                            // Temporary invulnerability or just respawn reset might be good, 
+                            // here we just deduct a life.
+                        }
+                    }
+                }
+
+                // Both bullets interact with Shields
+                shields.forEach(s => {
+                    let hitBlock = false;
+                    s.blocks.forEach(block => {
+                        if (!hitBlock && block.active && rectIntersect(b, block)) {
+                            b.active = false;
+                            block.active = false;
+                            hitBlock = true;
+                            createExplosion(block.x + block.width/2, block.y + block.height/2, COLORS.SHIELD, 5, 2, 3);
+                            
+                            // To make shields feel more destructive, randomly destroy adjacent blocks
+                            s.blocks.forEach(neighbor => {
+                                if (neighbor.active && Math.random() < 0.25) { 
+                                   // simple distance check
+                                   let dist = Math.hypot((neighbor.x - block.x), (neighbor.y - block.y));
+                                   if(dist < 10) {
+                                       neighbor.active = false;
+                                   }
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+        }
+
+        function update() {
+            if (currentState !== GAME_STATES.PLAYING) return;
+
+            player.update();
+            swarm.update();
+            
+            bullets.forEach(b => b.update());
+            bullets = bullets.filter(b => b.active); // Clear inactive bullets
+
+            particles.forEach(p => p.update());
+            particles = particles.filter(p => p.life > 0);
+
+            checkCollisions();
+
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('mia_invaders_highscore', highScore);
+            }
+        }
+
+        function drawText(ctx, text, x, y, size, color, align, glowing=false) {
+            ctx.fillStyle = color;
+            ctx.textAlign = align;
+            ctx.font = `${size}px "Press Start 2P"`;
+            if (glowing) {
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = color;
+            }
+            ctx.fillText(text, x, y);
+            ctx.shadowBlur = 0;
+        }
+
+        function render() {
+            // Clear background
+            ctx.fillStyle = COLORS.BG;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (currentState === GAME_STATES.START) {
+                
+                // Draw some decorative aliens for the start screen
+                if (alienSprite.complete && alienSprite.naturalHeight !== 0) {
+                    ctx.drawImage(alienSprite, canvas.width/2 - 40, canvas.height/3 - 100, 80, 80);
+                }
+                
+                drawText(ctx, 'SPACE INVADERS', canvas.width / 2, canvas.height / 3 + 20, 40, COLORS.TEXT_MAIN, 'center', true);
+                drawText(ctx, 'MIA EDITION', canvas.width / 2, canvas.height / 3 + 70, 20, COLORS.TEXT_ALT, 'center', true);
+
+                // Menu Flashing effect
+                if (Math.floor(Date.now() / 500) % 2 === 0) {
+                    drawText(ctx, 'Press SPACE to Start', canvas.width / 2, canvas.height / 2 + 50, 16, COLORS.TEXT_MAIN, 'center');
+                }
+
+                drawText(ctx, 'Controls', canvas.width / 2, canvas.height / 2 + 130, 14, COLORS.TEXT_ALT, 'center');
+                drawText(ctx, 'Move: LEFT/RIGHT Arrows or A/D', canvas.width / 2, canvas.height / 2 + 160, 12, COLORS.TEXT_MAIN, 'center');
+                drawText(ctx, 'Shoot: SPACE', canvas.width / 2, canvas.height / 2 + 185, 12, COLORS.TEXT_MAIN, 'center');
+
+            } else if (currentState === GAME_STATES.PLAYING) {
+                player.draw(ctx);
+                swarm.draw(ctx);
+                shields.forEach(s => s.draw(ctx));
+                bullets.forEach(b => b.draw(ctx));
+                particles.forEach(p => p.draw(ctx));
+
+                // Draw HUD
+                drawText(ctx, `SCORE:\n${score}`, 20, 30, 14, COLORS.TEXT_MAIN, 'left');
+                drawText(ctx, `HI-SCORE:\n${highScore}`, canvas.width - 20, 30, 14, COLORS.TEXT_ALT, 'right');
+                
+                // Draw Lives
+                drawText(ctx, `LIVES:`, 20, canvas.height - 20, 14, COLORS.TEXT_MAIN, 'left');
+                for(let i=0; i<lives; i++) {
+                    ctx.fillStyle = COLORS.PLAYER;
+                    // Mini tanks for lives representation
+                    let lx = 100 + i * 35;
+                    let ly = canvas.height - 35;
+                    ctx.fillRect(lx, ly+6, 20, 5);
+                    ctx.fillRect(lx+4, ly+2, 12, 4);
+                    ctx.fillRect(lx+9, ly, 2, 2);
+                }
+
+            } else if (currentState === GAME_STATES.GAMEOVER) {
+                // Continue drawing the entities but static/gray overlay
+                swarm.draw(ctx);
+                shields.forEach(s => s.draw(ctx));
+                bullets.forEach(b => b.draw(ctx));
+                particles.forEach(p => p.draw(ctx));
+                if (lives > 0) player.draw(ctx); // Player might not be completely destroyed if lost by aliens hitting bottom
+
+                // Overlay
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                drawText(ctx, 'GAME OVER', canvas.width / 2, canvas.height / 2 - 20, 50, COLORS.ENEMY_BULLET, 'center', true);
+
+                drawText(ctx, `FINAL SCORE: ${score}`, canvas.width / 2, canvas.height / 2 + 40, 18, COLORS.TEXT_MAIN, 'center');
+                
+                if (score >= highScore && score > 0) {
+                    drawText(ctx, 'NEW HIGH SCORE!', canvas.width / 2, canvas.height / 2 + 80, 16, COLORS.TEXT_ALT, 'center');
+                }
+
+                // Flashing action prompt
+                if (Math.floor(Date.now() / 500) % 2 === 0) {
+                    drawText(ctx, 'Press SPACE to Restart', canvas.width / 2, canvas.height / 2 + 130, 14, COLORS.TEXT_MAIN, 'center');
+                }
+            }
+        }
+
+        // Preload Image so canvas draw is ready when user starts
+        alienSprite.onload = () => {
+            // Ensure first render triggers correctly if the image loads after initial call
+        };
+
+        function gameLoop() {
+            update();
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start the engine
+        gameLoop();
+    </script>
+</body>
+</html>
